@@ -1,5 +1,9 @@
+module JHDL
+
+export VHDL, Direction, In, Out, InOut, Port, PortStim, Constant, Generic, Variable, DUT, Testbench,
+    Simulation, construct_testbench, simulate, verify, compare, to_Q_format
+
 include("testbench.jl")
-using .VHDL
 
 abstract type Frame end
 
@@ -171,3 +175,4 @@ function GHDL_run(sim::Simulation)::Nothing
     return nothing
 end
 
+end
