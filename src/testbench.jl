@@ -172,7 +172,7 @@ function construct_testbench(testbench::Testbench)
     for constant in constants
         push!(lines, declare(constant) * ";")
     end
-    dut_signals = [Port(p.name, p.type, nothing, p.dir) for p in testbench.dut.ports]
+    dut_signals = map(p -> Port(p.name, p.type, nothing, p.dir), testbench.dut.ports)
     signals = vcat(testbench.signals, dut_signals, testbench.dut.clk, testbench.dut.rst)
     for signal in signals
         push!(lines, declare(signal) * ";")

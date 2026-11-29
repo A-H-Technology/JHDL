@@ -18,7 +18,7 @@
             )
 
             outputs = simulate(sim)
-            @test [p.name for p in outputs] == ["Y"]
+            @test map(p -> p.name, outputs) == ["Y"]
 
             y = only(outputs).value
             @test y[2:length(a)+1] == (a .+ b) .% 256

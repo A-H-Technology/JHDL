@@ -25,8 +25,8 @@ function simulate(sim::Simulation)::AbstractVector{PortStim}
     output_path = joinpath(directory, sim.testbench.output_path)
     ports = sim.testbench.dut.ports
 
-    inputs = [PortStim(p.name, p.type, p.value, p.dir) for p in ports if p.dir == In || p.dir == InOut]
-    outputs = [PortStim(p.name, p.type, Any[], p.dir) for p in ports if p.dir == Out || p.dir == InOut]
+    inputs = map(p -> PortStim(p.name, p.type, p.value, p.dir), filter(p -> p.dir in (In, InOut), ports))
+    outputs = map(p -> PortStim(p.name, p.type, Any[], p.dir), filter(p -> p.dir in (Out, InOut), ports))
 
     mkpath(directory)
 
