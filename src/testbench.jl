@@ -1,5 +1,6 @@
 include("VHDL.jl")
 using .VHDL
+import .VHDL: declare
 @enum Direction In Out InOut
 
 
@@ -41,8 +42,8 @@ Base.@kwdef struct DUT
     name::String
     generics::Vector{Generic}
     ports::Vector{Port}
-    clk::Port = Port("CLK", VHDLType.std_logic(), 0, In)
-    rst::Port = Port("RST", VHDLType.std_logic(), 1, In)
+    clk::Port = Port("CLK", VHDL.std_logic(), 0, In)
+    rst::Port = Port("RST", VHDL.std_logic(), 1, In)
 end
 
 Base.@kwdef struct Testbench
@@ -64,22 +65,15 @@ declare(g::Generic) = "$(g.name) : $(g.type)" * (isnothing(g.value) ? "" : " := 
 declare(v::Variable) = "variable $(v.name) : $(v.type)" * (isnothing(v.value) ? "" : " := " * literal(v.type, v.value))
 declare(c::Constant) = "constant $(c.name) : $(c.type)" * (isnothing(c.value) ? "" : " := " * literal(c.type, c.value))
 
-literal(::Union{VHDL.std_logic_vector,VHDL.Signed,VHDL.Unsigned}, x::AbstractVector) = "\""*join(Int.(x))*"\""
-function literal(t::VHDL.Unsigned, x::Integer)
-    w = abs(t.range.first-t.range.last)+1
-    return (x < 0 || x > (2^w)-1) ? throw(ArgumentError("Cannot convert $x to unsigned with $w bits")) : "\""*string(x, base=2, pad=w)*"\""
-end
-function literal(t::VHDL.std_logic_vector, x::Integer)
-    w = abs(t.range.first-t.range.last)+1
-    x < 0 ? (-2^(w-1) <= x || throw(ArgumentError("$x doesn't fit in $w bits"))) : (2^w-1 >= x || throw(ArgumentError("$x doesn't fit in $w bits")))
-    return "\""*string(big(x) & ((big(1) << w) - 1), base=2, pad=w)*"\""
-end
-function literal(t::VHDL.Signed, x::Integer)
-    w = abs(t.range.first-t.range.last)+1
-    x < 0 ? (-2^(w-1) <= x || throw(ArgumentError("$x doesn't fit in $w bits"))) : (2^(w-1)-1 >= x || throw(ArgumentError("$x doesn't fit in $w bits")))
+const VectorType = Union{VHDL.std_logic_vector,VHDL.Signed,VHDL.Unsigned}
 
-    return "\""*string(big(x) & ((big(1) << w) - 1), base=2, pad=w)*"\""
-end
+width(t::VectorType) = abs(t.range.first - t.range.last) + 1
+
+bounds(t::VHDL.Unsigned) = (big(0), (big(1) << width(t)) - 1)
+bounds(t::VHDL.Signed) = (-(big(1) << (width(t) - 1)), (big(1) << (width(t) - 1)) - 1)
+bounds(t::VHDL.std_logic_vector) = (-(big(1) << (width(t) - 1)), (big(1) << width(t)) - 1)
+
+literal(t::VectorType, x) = "\""*write_field(t, x)*"\""
 literal(::VHDL.std_logic, x) = "\'"*string(Int(x))*"\'"
 literal(::VHDL.Character, x) = "\'"*string(x)*"\'"
 literal(::VHDL.String, x) = "\""*string(x)*"\""
@@ -87,49 +81,65 @@ literal(::Union{VHDL.Integer,VHDL.Boolean,VHDL.Positive,VHDL.Natural}, x) = stri
 literal(::VHDL.Time, x) = string(x)*" ns"
 
 
-write_field(::Union{VHDL.std_logic_vector,VHDL.Signed,VHDL.Unsigned}, x::AbstractVector) = join(Int.(x))
+write_field(::VectorType, x::AbstractVector) = join(Int.(x))
 write_field(::Any, x::AbstractString) = string(x)
-function write_field(t::VHDL.Unsigned, x::Integer)
-    w = abs(t.range.first-t.range.last)+1
-    return (x < 0 || x > (2^w)-1) ? throw(ArgumentError("Cannot convert $x to unsigned with $w bits")) : string(x, base=2, pad=w)
+function write_field(t::VectorType, x::Integer)
+    lo, hi = bounds(t)
+    lo <= x <= hi || throw(ArgumentError("$x doesn't fit in $t"))
+    return string(big(x) & ((big(1) << width(t)) - 1), base=2, pad=width(t))
 end
-function write_field(t::VHDL.std_logic_vector, x::Integer)
-    w = abs(t.range.first-t.range.last)+1
-    x < 0 ? (-2^(w-1) <= x || throw(ArgumentError("$x doesn't fit in $w bits"))) : (2^w-1 >= x || throw(ArgumentError("$x doesn't fit in $w bits")))
-    return string(big(x) & ((big(1) << w) - 1), base=2, pad=w)
+write_field(::VHDL.std_logic, x::Integer) = string(Int(x))
+write_field(::Union{VHDL.std_logic,VHDL.Character}, x::Char) = string(x)
+write_field(::Union{VHDL.Integer,VHDL.Boolean,VHDL.Positive,VHDL.Natural}, x::Integer) = string(x)
+write_field(::VHDL.Time, x::Real) = string(x)*" ns"
+
+pad_field(::VHDL.std_logic) = "-"
+pad_field(t::VHDL.std_logic_vector) = "-"^width(t)
+pad_field(t::Union{VHDL.Signed,VHDL.Unsigned}) = write_field(t, 0)
+pad_field(::Union{VHDL.Integer,VHDL.Natural}) = "0"
+pad_field(::VHDL.Positive) = "1"
+pad_field(::VHDL.Boolean) = "false"
+pad_field(::VHDL.Time) = "0 ns"
+pad_field(t::VHDL.VHDLType) = throw(ArgumentError("Can't pad $t inputs, give them the same length as the other stims"))
+
+field_tokens(::VHDL.Time) = 2
+field_tokens(::VHDL.VHDLType) = 1
+
+const time_units_ns = Dict("fs" => 1e-6, "ps" => 1e-3, "ns" => 1.0, "us" => 1e3, "ms" => 1e6, "sec" => 1e9, "min" => 60e9, "hr" => 3600e9)
+
+function read_field(t::Union{VHDL.Integer,VHDL.Positive,VHDL.Natural}, x::AbstractString)
+    n = tryparse(Int, x)
+    return isnothing(n) ? throw(ArgumentError("Cannot convert $x to $t")) : n
 end
-function write_field(t::VHDL.Signed, x::Integer)
-    w = abs(t.range.first-t.range.last)+1
-    x < 0 ? (-2^(w-1) <= x || throw(ArgumentError("$x doesn't fit in $w bits"))) : (2^(w-1)-1 >= x || throw(ArgumentError("$x doesn't fit in $w bits")))
-
-    return string(big(x) & ((big(1) << w) - 1), base=2, pad=w)
+function read_field(::VHDL.Time, x::AbstractString)
+    parts = split(x)
+    v = length(parts) == 2 ? tryparse(Float64, parts[1]) : nothing
+    (isnothing(v) || !haskey(time_units_ns, lowercase(parts[2]))) && throw(ArgumentError("Cannot convert $x to a time"))
+    return v * time_units_ns[lowercase(parts[2])]
 end
-write_field(::Union{VHDL.Integer,VHDL.Boolean,VHDL.Positive,VHDL.Natural,VHDL.std_logic,VHDL.Character,VHDL.String,VHDL.Time}, x) = string(x)
-write_field(::VHDL.std_logic, ::Nothing) = write_field(VHDL.std_logic(), '-')
-write_field(t::VHDL.std_logic_vector, ::Nothing) = map(x -> write_field.(VHDL.std_logic(), '-'), 1:(abs(t.range.first-t.range.last)+1))
-write_field(t, x::Nothing) = write_field(t, 0)
+function read_field(::VHDL.Boolean, x::AbstractString)
+    lowercase(x) == "true" && return true
+    lowercase(x) == "false" && return false
+    throw(ArgumentError("Cannot convert $x to a boolean"))
+end
+read_field(::VHDL.std_logic, x::AbstractString) = (length(x) == 1 && x[1] in std_vals) ? x[1] : throw(ArgumentError("Cannot convert $x to an std_logic"))
 
-read_field(t::Union{VHDL.Integer,VHDL.Positive,VHDL.Natural,VHDL.Time}, x) = isnothing(tryparse(Int, x)) ? throw(ArgumentError("Cannot convert $x to a boolean")) : parse(Int, x)
-read_field(t::VHDL.Boolean, x) = x == 1 ? true : (x == 0 ? false : throw(ArgumentError("Cannot convert $x to a boolean")))
-read_field(t::VHDL.std_logic, x::AbstractString) = (length(x) == 1 && x[1] in std_vals) ? x[1] : throw(ArgumentError("Cannot convert $x to an std_logic"))
-read_field(t::VHDL.std_logic, x::Char) = (x[1] in std_vals) ? x : throw(ArgumentError("Cannot convert $x to an std_logic"))
-read_field(t::VHDL.std_logic, x::Integer) = (x == 1 || x == 0) ? Char(x) : throw(ArgumentError("Cannot convert $x to an std_logic"))
-read_field(t::Union{VHDL.std_logic_vector,VHDL.Signed,VHDL.Unsigned}, x::Integer) = x
-read_field(t::VHDL.std_logic_vector, x::AbstractString) = isnothing(tryparse(Int, x, base=2)) ? join(read_field.(VHDL.std_logic(), (split(string(x), "")))) : tryparse(Int, x, base=2)
-read_field(t::VHDL.std_logic_vector, x::AbstractVector) = isnothing(tryparse(Int, join(Int.(x)), base=2)) ? throw(ArgumentError("Cannot convert $x to an std_logic_vector")) : tryparse(Int, join(Int.(x)), base=2)
+function read_field(t::VectorType, x::AbstractString)
+    w = width(t)
+    (length(x) == w && all(in(std_vals), x)) || throw(ArgumentError("Cannot convert \"$x\" to $t"))
+    all(in(('0', '1')), x) || return missing
+    n = parse(BigInt, x; base=2)
+    t isa VHDL.Signed && x[1] == '1' && (n -= big(1) << w)
+    return w < 64 ? Int(n) : n
+end
 
-read_field(t::Union{VHDL.Signed,VHDL.Unsigned}, x::AbstractString) = isnothing(tryparse(Int, x, base=2)) ? (isnothing(tryparse(Int, x)):throw(ArgumentError("Cannot convert $x to $(typeof(t))"))) : tryparse(Int, x, base=2)
-read_field(t::Union{VHDL.Signed,VHDL.Unsigned}, x::AbstractVector) = isnothing(tryparse(Int, join(Int.(x)), base=2)) ? (isnothing(tryparse(Int, join(Int.(x)))) ? throw(ArgumentError("Cannot convert $x to $(typeof(t))")) : tryparse(Int, join(Int.(x)))) : tryparse(Int, join(Int.(x)), base=2)
+read_field(::VHDL.String, x::AbstractString) = string(x)
+read_field(::VHDL.Character, x::AbstractString) = (length(x) == 1) ? x[1] : throw(ArgumentError("Cannot convert $x to a character"))
 
-read_field(t::VHDL.String, x) = string(x)
-read_field(t::VHDL.Character, x::AbstractString) = (length(x) == 1) ? x[1] : throw(ArgumentError("Cannot convert $x to a character"))
-read_field(t::VHDL.Character, x::Char) = x
-read_field(t::VHDL.Character, x::Integer) = 0 <= x < 10 ? string(x)[1] : throw(ArgumentError("Cannot convert $x to a character"))
 
 
 function construct_testbench(testbench::Testbench)
-    root_dir = abspath(".")
-    tb_dir = root_dir*"/"*testbench.directory*"/"
+    tb_dir = abspath(testbench.directory)
     mkpath(tb_dir)
 
     lines = String[]
@@ -162,13 +172,14 @@ function construct_testbench(testbench::Testbench)
     for constant in constants
         push!(lines, declare(constant) * ";")
     end
-    signals = vcat(testbench.signals, testbench.dut.ports, testbench.dut.clk, testbench.dut.rst)
+    dut_signals = map(p -> Port(p.name, p.type, nothing, p.dir), testbench.dut.ports)
+    signals = vcat(testbench.signals, dut_signals, testbench.dut.clk, testbench.dut.rst)
     for signal in signals
         push!(lines, declare(signal) * ";")
     end
 
-    push!(lines, "file in_file : text open read_mode is $(input_file.name);")
-    push!(lines, "file out_file : text open write_mode is $(output_file.name);")
+    push!(lines, "file in_file : text open read_mode is \"$(testbench.input_path)\";")
+    push!(lines, "file out_file : text open write_mode is \"$(testbench.output_path)\";")
     # Begin
     push!(lines, "begin")
 

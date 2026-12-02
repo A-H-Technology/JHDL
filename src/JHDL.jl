@@ -20,13 +20,13 @@ function compare(expected::AbstractVector{PortStim}, actual::AbstractVector{Port
 end
 
 function simulate(sim::Simulation)::AbstractVector{PortStim}
-    directory = abspath(sim.directory)
+    directory = abspath(sim.testbench.directory)
     input_path = joinpath(directory, sim.testbench.input_path)
     output_path = joinpath(directory, sim.testbench.output_path)
-    stims = vcat(sim.testbench.signals, sim.testbench.dut.ports)
+    ports = sim.testbench.dut.ports
 
-    inputs = filter(x -> ((x.dir == In) || (x.dir == InOut)), stims)
-    outputs = filter(x -> ((x.dir == Out) || (x.dir == InOut)), stims)
+    inputs = map(p -> PortStim(p.name, p.type, p.value, p.dir), filter(p -> p.dir in (In, InOut), ports))
+    outputs = map(p -> PortStim(p.name, p.type, Any[], p.dir), filter(p -> p.dir in (Out, InOut), ports))
 
     mkpath(directory)
 
@@ -44,7 +44,7 @@ function simulate(sim::Simulation)::AbstractVector{PortStim}
 
     isfile(output_path) || throw(ErrorException("The testbench did not produce \"$(sim.testbench.output_path)\""))
 
-    return read_test_data(outputs, output_path)
+    return read_test_data!(outputs, output_path)
 end
 
 
@@ -83,17 +83,17 @@ end
 
 
 function write_test_data(data::AbstractVector{PortStim}, filename::AbstractString="samples.txt")::Nothing
-    N = maximum(map(x -> length(x.value), data))
+    N = maximum(x -> length(x.value), data; init=0)
     open(filename, "w") do io
         for i in 1:N
             for port in data
-                if (i > length(port.x.value))
-                    print(io, write_field(port.type, nothing) * " ")
+                if (i > length(port.value))
+                    print(io, pad_field(port.type) * " ")
                 else
-                    print(io, write_field(port.type, port.x.value[i]) * " ")
+                    print(io, write_field(port.type, port.value[i]) * " ")
                 end
             end
-            println()
+            println(io)
         end
     end
     return nothing
@@ -102,29 +102,33 @@ end
 function read_test_data!(output::AbstractVector{PortStim}, filename::AbstractString="results.txt",)
     open(filename, "r") do io
         for (line_number, line) in enumerate(eachline(io))
-            stripped_line = strip(line)
+            tokens = split(line)
 
-            isempty(stripped_line) && continue
+            isempty(tokens) && continue
 
-            fields = strip.(split(stripped_line, " "))
+            expected = sum(x -> field_tokens(x.type), output; init=0)
+            length(tokens) == expected || throw(ArgumentError("Line $line_number of \"$filename\" has $(length(tokens)) fields, expected $expected"))
 
-            for i in eachindex(fields)
+            k = 1
+            for port in output
+                n = field_tokens(port.type)
                 try
-                    push!(output[i].value, read_field(output[i].type, fields[i]))
+                    push!(port.value, read_field(port.type, join(tokens[k:k+n-1], " ")))
                 catch err
-                    throw(ArgumentError("Failed to parse field $i of line $line_number of \"$filename\"."*sprint(showerror, err)))
+                    throw(ArgumentError("Failed to parse $(port.name) on line $line_number of \"$filename\". "*sprint(showerror, err)))
                 end
+                k += n
             end
         end
     end
-    return data
+    return output
 end
 
 
 function convert_generics(generics::AbstractVector{Generic})::Vector{String}
     generics_strings = String[]
     for generic in generics
-        push!(generics_strings, "-g$(generic)=$(write_field(generic.type,generic.value))")
+        push!(generics_strings, "-g$(generic.name)=$(write_field(generic.type,generic.value))")
     end
     return generics_strings
 end
@@ -146,7 +150,7 @@ function GHDL_build(sim::Simulation)::Nothing
 
     run(Cmd(
         `ghdl -m --std=08
-            $(sim.name)`;
+            $(sim.testbench.name)`;
         dir=directory
     ))
     return nothing
@@ -162,14 +166,14 @@ function GHDL_run(sim::Simulation)::Nothing
     generics = convert_generics(sim.testbench.dut.generics)
 
     wave_args = isempty(sim.wave_path) ? String[] : ["--fst=$(sim.wave_path)"]
-    stop_time = sim.stop_time_ms < 0 ? String[] : ["$(sim.sim_time_ms)ms"]
+    stop_args = sim.stop_time_ms < 0 ? String[] : ["--stop-time=$(sim.stop_time_ms)ms"]
 
     run(Cmd(
         `ghdl -r --std=08
-            $(sim.name)
+            $(sim.testbench.name)
             $generics
             $wave_args
-            --stop-time=$(stop_time)`;
+            $stop_args`;
         dir=directory
     ))
     return nothing
