@@ -31,4 +31,4 @@ On Nix, `nix flake check` runs them in a sandbox.
 
 ## Status
 
-Work in progress. `compare` isn't implemented, so `verify` doesn't work yet.
+Work in progress.
